@@ -1,0 +1,53 @@
+{
+  "name": "Portal Webcam USB",
+  "current_scene": "Portal Webcam",
+  "current_program_scene": "Portal Webcam",
+  "scene_order": [{"name": "Portal Webcam"}],
+  "version": 1,
+  "modules": {
+    "scripts-tool": [{"path": "", "settings": {"launcher_trigger": "", "launcher_session": ""}}]
+  },
+  "virtual-camera": {"type2": 1, "scene": "Portal Webcam"},
+  "sources": [
+    {
+      "name": "Portal camera feed",
+      "uuid": "642c23f3-8887-45a6-be55-36c98105a94e",
+      "id": "browser_source",
+      "versioned_id": "browser_source",
+      "settings": {
+        "is_local_file": true,
+        "local_file": "",
+        "width": 1280,
+        "height": 720,
+        "fps": 30,
+        "fps_custom": true,
+        "shutdown": false,
+        "reroute_audio": false
+      },
+      "enabled": true,
+      "muted": true
+    },
+    {
+      "name": "Portal Webcam",
+      "uuid": "94b770d4-9b3b-4c74-bbc1-134822fb854c",
+      "id": "scene",
+      "versioned_id": "scene",
+      "settings": {
+        "id_counter": 1,
+        "items": [
+          {
+            "name": "Portal camera feed",
+            "source_uuid": "642c23f3-8887-45a6-be55-36c98105a94e",
+            "id": 1,
+            "visible": true,
+            "locked": true,
+            "pos": {"x": 0.0, "y": 0.0},
+            "scale": {"x": 1.0, "y": 1.0},
+            "align": 5,
+            "bounds_type": 0
+          }
+        ]
+      }
+    }
+  ]
+}

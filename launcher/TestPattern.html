@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; display: grid; place-items: center; height: 100vh; color: white;
+    font: 48px system-ui; background: #112942; }
+  main { text-align: center; }
+  time { display: block; font: 28px monospace; }
+</style>
+<main>Portal Webcam test pattern<time></time></main>
+<script>
+  const clock = document.querySelector('time');
+  setInterval(() => clock.textContent = new Date().toLocaleTimeString(), 200);
+</script>

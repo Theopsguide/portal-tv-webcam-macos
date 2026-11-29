@@ -1,0 +1,179 @@
+#!/bin/bash
+set -eu
+umask 077
+
+resources="$(cd -- "$(dirname -- "$0")" && pwd -P)"
+data="$HOME/Library/Application Support/Portal Webcam"
+source "$resources/FindAdb.sh"
+package=com.portalcam.secure
+mode="${1:-native}"
+owner_pid="${2:-}"
+[[ "$mode" == native ]] || exit 64
+[[ -z "$owner_pid" || "$owner_pid" =~ ^[1-9][0-9]*$ ]] || exit 64
+
+say() { printf '%s\n' "$*"; }
+fail() { say "$*"; exit 1; }
+
+/bin/mkdir -p "$data"
+/bin/chmod 700 "$data"
+if ! /bin/mkdir "$data/session.lock" 2>/dev/null; then
+    owner="$(/bin/cat "$data/session.lock/pid" 2>/dev/null || true)"
+    if [[ -z "$owner" || ! "$owner" =~ ^[0-9]+$ ]] || kill -0 "$owner" 2>/dev/null; then
+        fail "A Portal Webcam session is already starting or running."
+    fi
+    /bin/rm -f "$data/session.lock/pid"
+    /bin/rmdir "$data/session.lock"
+    /bin/mkdir "$data/session.lock" || fail "Another Portal Webcam session is starting."
+fi
+printf '%s\n' "$$" > "$data/session.lock/pid"
+port=''
+serial=''
+camera_started=0
+scratch=''
+adb_device() { "$adb" -s "$serial" "$@"; }
+cleanup() {
+    trap '' INT TERM HUP
+    if [[ -n "$port" ]]; then
+        adb_device forward --remove "tcp:$port" >/dev/null 2>&1 || true
+    fi
+    if [[ "$camera_started" == 1 ]]; then
+        adb_device shell -T am force-stop "$package" >/dev/null 2>&1 || true
+    fi
+    [[ -z "$scratch" ]] || /bin/rm -f "$scratch"
+    /bin/rm -f "$data/session.lock/pid"
+    /bin/rmdir "$data/session.lock"
+}
+trap cleanup EXIT
+trap 'exit 0' INT TERM HUP
+
+adb="$(find_adb)" || fail "Install Android Platform-Tools, then try again. See the setup guide for supported locations."
+if ! /usr/sbin/ioreg -p IOUSB -l -w0 | /usr/bin/grep -Eiq '"idVendor" = 11974([^0-9]|$)|"USB Product Name" = "[^"]*Portal[ _-]*TV'; then
+    fail "Connect and power the Portal TV with a USB-C data cable. The Mac cannot see it."
+fi
+say "Checking USB authorization…"
+serial="$("$adb" -d get-serialno 2>/dev/null)" ||
+    fail "Authorize USB debugging on the Portal and disconnect any other Android USB devices."
+[[ "$serial" =~ ^[A-Za-z0-9._-]+$ && "$serial" != unknown ]] ||
+    fail "The Portal did not provide a usable USB serial."
+if [[ -f "$data/portal-serial" ]]; then
+    [[ "$serial" == "$(/bin/cat "$data/portal-serial")" ]] ||
+        fail "The connected USB device is different from the paired Portal."
+fi
+product="$(adb_device shell -T getprop ro.product.model | /usr/bin/tr -d '\r')"
+usb_tree="$(/usr/sbin/ioreg -p IOUSB -l -w0)"
+if [[ ! "$product" =~ [Pp]ortal[[:space:]_-]*[Tt][Vv] ]] &&
+   ! printf '%s\n' "$usb_tree" | /usr/bin/awk -v expected="$serial" '
+        /<class IOUSBHostDevice,/ { portal = 0; serial = 0 }
+        /"idVendor" = 11974([^0-9]|$)|"USB Product Name" = "[^"]*Portal[ _-]*TV/ { portal = 1 }
+        /"USB Serial Number" = / {
+            split($0, parts, "\"")
+            if (parts[4] == expected) serial = 1
+        }
+        portal && serial { matched = 1 }
+        END { exit !matched }
+   '; then
+    fail "The USB device could not be identified as a Portal TV."
+fi
+if [[ "$(adb_device shell -T pm path com.portalcam)" == package:* ]]; then
+    fail "Remove the original PortalCam app before starting this secured build."
+fi
+companion_apk="$resources/PortalCam.apk"
+expected="$(/usr/bin/shasum -a 256 "$companion_apk" | /usr/bin/cut -d' ' -f1)"
+release_01=c92ee1e6bf3838316de88b34d66af694591be8e658c2b42d10a879cb95bbd76d
+release_02=1eb001eec0be7c6fb29bd946ba3c1e950a17cf2a5e7526a5799a02cc42975dab
+release_03=c0980a150b9619fa36d39c8d7fc54ed81e46ae65ec025019b23b49a35aa83982
+if [[ "$(adb_device shell -T pm path "$package")" == package:* ]]; then
+    installed="$(adb_device shell -T pm path "$package" | /usr/bin/sed -n 's/^package://p' | /usr/bin/tr -d '\r')"
+    [[ "$installed" =~ ^/[A-Za-z0-9/_.=~-]+/base\.apk$ ]] ||
+        fail "The installed Portal Webcam package path could not be verified."
+    hash="$(adb_device exec-out /system/bin/cat "$installed" | /usr/bin/shasum -a 256 | /usr/bin/cut -d' ' -f1)"
+    if [[ "$hash" == "$release_01" || "$hash" == "$release_02" || "$hash" == "$release_03" ]]; then
+        say "Updating the signed Portal Webcam app…"
+        adb_device install -r "$companion_apk" >/dev/null 2>&1 ||
+            fail "The Portal rejected the signed webcam update."
+        installed="$(adb_device shell -T pm path "$package" | /usr/bin/sed -n 's/^package://p' | /usr/bin/tr -d '\r')"
+        [[ "$installed" =~ ^/[A-Za-z0-9/_.=~-]+/base\.apk$ ]] ||
+            fail "The updated Portal Webcam package path could not be verified."
+        hash="$(adb_device exec-out /system/bin/cat "$installed" | /usr/bin/shasum -a 256 | /usr/bin/cut -d' ' -f1)"
+    fi
+    [[ "$hash" == "$expected" ]] ||
+        fail "The installed Portal Webcam package differs from this build. Remove it before reinstalling."
+else
+    say "Installing the local, signed Portal Webcam app…"
+    adb_device install "$companion_apk" >/dev/null 2>&1 ||
+        fail "Portal rejected the app installation. Check its debugging settings."
+fi
+adb_device shell -T pm grant "$package" android.permission.CAMERA >/dev/null 2>&1 ||
+    fail "Could not grant camera access on the Portal."
+token="$(/usr/bin/openssl rand -hex 32)"
+port="$(adb_device forward tcp:0 tcp:8080)"
+[[ "$port" =~ ^[0-9]{4,5}$ ]] || fail "Could not open a device-specific USB tunnel."
+listeners="$(/usr/sbin/lsof -nP -iTCP:"$port" -sTCP:LISTEN -Fn 2>/dev/null |
+    /usr/bin/sed -n 's/^n//p')"
+[[ -n "$listeners" ]] || fail "Could not verify the Mac-side USB tunnel listener."
+while IFS= read -r listener; do
+    [[ "$listener" == "127.0.0.1:$port" || "$listener" == "[::1]:$port" ]] ||
+        fail "The USB tunnel is not loopback-only."
+done <<< "$listeners"
+adb_device shell -T am force-stop "$package" >/dev/null 2>&1 ||
+    fail "Could not reset the Portal Webcam app."
+adb_device shell -T input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+camera_started=1
+result="$(printf 'am start -W -n %s/com.portalcam.MainActivity --es token %s\n' "$package" "$token" |
+    adb_device shell -T 2>&1)" ||
+    fail "The Portal rejected the camera start request."
+[[ "$result" == *"Status: ok"* && "$result" != *"Error:"* ]] ||
+    fail "The Portal rejected the camera start request."
+base="http://127.0.0.1:$port"
+frame="$base/frame.jpg"
+authenticated_request() {
+    local url="$1"
+    shift
+    printf 'url = "%s"\nheader = "Authorization: Bearer %s"\n' "$url" "$token" |
+        /usr/bin/curl --config - --noproxy '*' -fs --max-time 1 "$@"
+}
+scratch="$(/usr/bin/mktemp "$data/headers.XXXXXXXX")"
+say "Waiting for live video from the Portal…"
+first=''
+ready=0
+for ((attempt=0; attempt<28; attempt++)); do
+    if authenticated_request "$frame" -D "$scratch" -o /dev/null; then
+        sequence="$(/usr/bin/awk 'tolower($1) == "x-frame-sequence:" {gsub(/\r/,"",$2); print $2}' "$scratch")"
+        if [[ "$sequence" =~ ^[0-9]+$ ]]; then
+            if [[ -n "$first" && "$sequence" != "$first" ]]; then
+                ready=1
+                break
+            fi
+            first="$sequence"
+        fi
+    fi
+    /bin/sleep 0.4
+done
+[[ "$ready" == 1 ]] || fail "No live frames from the Portal. Check that the Portal Webcam screen is visible and the camera is enabled."
+[[ "$(/usr/bin/curl --noproxy '*' -s --max-time 1 -o /dev/null -w '%{http_code}' "$base/frame.jpg")" == 404 ]] ||
+    fail "The server did not reject an unauthenticated request."
+printf '%s\n' "$serial" > "$data/portal-serial"
+status_url="$base/status"
+frame_count() {
+    authenticated_request "$status_url" -D - -o /dev/null |
+        /usr/bin/awk 'tolower($1) == "x-frames-served:" {gsub(/\r/,"",$2); print $2}'
+}
+previous="$(frame_count)"
+[[ "$previous" =~ ^[0-9]+$ ]] || fail "The Portal camera stopped during setup."
+say "Delivering video to Portal Camera…"
+say "CAMERA_CONTROL $port $token"
+misses=0
+while [[ -z "$owner_pid" ]] || kill -0 "$owner_pid" 2>/dev/null; do
+    /bin/sleep 2
+    if [[ "$(adb_device get-state 2>/dev/null || true)" != device ]]; then
+        fail "Portal disconnected. Reconnect USB-C to restart."
+    fi
+    current="$(frame_count)"
+    if [[ "$current" =~ ^[0-9]+$ && "$current" -gt "$previous" ]]; then
+        previous="$current"
+        misses=0
+    else
+        misses=$((misses + 1))
+        [[ "$misses" -lt 4 ]] || fail "The Portal feed stopped. Check its privacy light and USB connection."
+    fi
+done

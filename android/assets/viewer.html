@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; img-src blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="referrer" content="no-referrer">
+<style>
+  body { margin: 0; background: black; overflow: hidden; }
+  img { position: absolute; width: 100vw; height: 100vh; object-fit: contain; }
+</style>
+<body>
+<script>
+  const token = location.hash.slice(1);
+  history.replaceState(null, '', location.pathname);
+  let shown;
+  let displayedAt = 0;
+  let output = {zoom: 100, brightness: 100, contrast: 100, mirror: 0};
+
+  function applyOutput(image) {
+    const magnification = output.zoom / 100;
+    image.style.transform = `scale(${output.mirror ? -magnification : magnification}, ${magnification})`;
+    image.style.filter = `brightness(${output.brightness}%) contrast(${output.contrast}%)`;
+  }
+
+  async function readOutput() {
+    try {
+      const response = await fetch('/controls', {
+        cache: 'no-store',
+        headers: {Authorization: 'Bearer ' + token},
+        signal: AbortSignal.timeout(1000)
+      });
+      if (response.ok) {
+        output = (await response.json()).values;
+        if (shown) applyOutput(shown);
+      }
+    } catch {
+      // Keep the last applied values while the connection recovers.
+    } finally {
+      setTimeout(readOutput, 500);
+    }
+  }
+
+  function discard() {
+    if (!shown) return;
+    URL.revokeObjectURL(shown.src);
+    shown.remove();
+    shown = null;
+  }
+
+  async function next() {
+    let delay = 160;
+    let objectURL;
+    try {
+      const frame = await fetch('/frame.jpg', {
+        cache: 'no-store',
+        headers: {Authorization: 'Bearer ' + token},
+        signal: AbortSignal.timeout(1200)
+      });
+      if (frame.ok) {
+        objectURL = URL.createObjectURL(await frame.blob());
+        const image = new Image();
+        image.src = objectURL;
+        applyOutput(image);
+        await image.decode();
+        discard();
+        document.body.append(image);
+        shown = image;
+        objectURL = null;
+        displayedAt = performance.now();
+        delay = 22;
+      }
+    } catch {
+      // Camera startup, privacy shutter and disconnects are routine.
+    } finally {
+      if (objectURL) URL.revokeObjectURL(objectURL);
+      setTimeout(next, delay);
+    }
+  }
+
+  if (/^[0-9a-f]{64}$/.test(token)) {
+    setInterval(() => {
+      if (shown && performance.now() - displayedAt > 1500) discard();
+    }, 100);
+    next();
+    readOutput();
+  }
+</script>
